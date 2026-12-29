@@ -2,6 +2,7 @@ import json
 import socket
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import DEFAULT, patch
 
 import pytest
@@ -216,3 +217,79 @@ def test_timeout_does_not_stop_other_devices(config, capsys):
     assert "2/3" in output.out
     assert output.out.count("3/3") == 2
     assert len(list(config.parent.glob("*/run.json"))) == 3
+
+
+def test_reference_mismatch_fails_and_preserves_reading(config, capsys):
+    with patch.object(
+        METERS["greenlee"][0], "measure_current", side_effect=[0.5, 1.0, 0.5]
+    ):
+        assert main(["--config", str(config), "--device", "greenlee"]) == 1
+    output = capsys.readouterr()
+    assert "expected 0.5 A" in output.err
+    assert "2/3" in output.out
+    path = next(config.parent.glob("*/run.json"))
+    run = json.loads(path.read_text())
+    assert run["samples"][1]["current_a"] == 1.0
+    assert run["samples"][1]["error"]
+    assert run["summary"]["mean_a"] == 0.5
+    assert run["summary"]["mape_pct"] == pytest.approx(100 / 3)
+    assert run["summary"]["success_pct"] == pytest.approx(200 / 3)
+    assert "expected 0.5 A" in path.with_name("report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("reading,valid", [(0.5 + 1e-12, 3), (0.5 + 1e-8, 0)])
+def test_reference_tolerance(config, reading, valid):
+    with patch.object(METERS["greenlee"][0], "measure_current", return_value=reading):
+        run = AmmeterTestFramework(config).run_test("greenlee")
+    assert run["summary"]["valid"] == valid
+    assert run["summary"]["mape_pct"] > 0
+
+
+def test_random_mode_does_not_check_reference(config):
+    framework = AmmeterTestFramework(config)
+    framework.config = replace(framework.config, reference=False)
+    with patch.object(METERS["greenlee"][0], "measure_current", return_value=1.0):
+        run = framework.run_test("greenlee")
+    assert run["summary"]["valid"] == 3
+    assert run["summary"]["mape_pct"] is None
+
+
+@pytest.mark.parametrize("error", [OSError("disk error"), RuntimeError("chart error")])
+def test_report_failure_keeps_json(config, caplog, error):
+    with patch("src.testing.reporting.report", side_effect=error):
+        assert main(["--config", str(config), "--device", "entes"]) == 0
+    path = next(config.parent.glob("*/run.json"))
+    assert json.loads(path.read_text())["summary"]["valid"] == 3
+    assert not path.with_name("report.html").exists()
+    assert str(error) in caplog.text
+    assert main(["--compare", str(path)]) == 0
+
+
+def test_json_failure_still_fails_run(config, capsys):
+    with patch("pathlib.Path.replace", side_effect=OSError("cannot save JSON")):
+        assert main(["--config", str(config), "--device", "entes"]) == 1
+    assert "cannot save JSON" in capsys.readouterr().err
+    assert not list(config.parent.glob("*/report.html"))
+
+
+def test_html_write_error_does_not_mask_reference_failure(
+    config, monkeypatch, capsys, caplog
+):
+    write = Path.write_text
+
+    def fail_html(path, content, **kwargs):
+        if path.name == "report.tmp":
+            write(path, "partial")
+            raise OSError("HTML write failed")
+        return write(path, content, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_html)
+    with patch.object(METERS["greenlee"][0], "measure_current", return_value=1.0):
+        assert main(["--config", str(config), "--device", "greenlee"]) == 1
+    assert "Reference mismatch" in capsys.readouterr().err
+    assert "HTML write failed" in caplog.text
+    path = next(config.parent.glob("*/run.json"))
+    assert list(path.parent.iterdir()) == [path]
+    stats = json.loads(path.read_text())["summary"]
+    assert stats["valid"] == 0
+    assert stats["mape_pct"] == 100
