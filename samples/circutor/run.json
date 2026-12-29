@@ -1,0 +1,110 @@
+{
+  "id": "13c1ce2de8fc401f8678315dec2fd3d3",
+  "device": "circutor",
+  "started_utc": "2026-12-29T15:19:25.708275+00:00",
+  "port": 5002,
+  "command": "MEASURE_CIRCUTOR -get_measurement -current",
+  "reference_a": null,
+  "settings": {
+    "count": 10,
+    "duration": 2,
+    "hz": 5,
+    "timeout": 0.5,
+    "reference": false,
+    "fail_every": 0,
+    "ports": {
+      "greenlee": 5000,
+      "entes": 5001,
+      "circutor": 5002
+    },
+    "visualization": true
+  },
+  "elapsed_s": 1.8008069630000136,
+  "missed_slots": 0,
+  "samples": [
+    {
+      "scheduled_s": 0.0,
+      "started_s": 2.10899997910019e-06,
+      "current_a": 0.024590938741847184,
+      "error": null,
+      "latency_s": 0.002655338999829837
+    },
+    {
+      "scheduled_s": 0.2,
+      "started_s": 0.2002185369997278,
+      "current_a": 0.03926954335351836,
+      "error": null,
+      "latency_s": 0.0021235040003375616
+    },
+    {
+      "scheduled_s": 0.4,
+      "started_s": 0.40011632000005193,
+      "current_a": 0.008258537939973064,
+      "error": null,
+      "latency_s": 0.0008296429996335064
+    },
+    {
+      "scheduled_s": 0.6,
+      "started_s": 0.6001288679999561,
+      "current_a": 0.02424265727388493,
+      "error": null,
+      "latency_s": 0.0011209340000277734
+    },
+    {
+      "scheduled_s": 0.8,
+      "started_s": 0.8001264679996893,
+      "current_a": 0.01991294351026088,
+      "error": null,
+      "latency_s": 0.00077176300010251
+    },
+    {
+      "scheduled_s": 1.0,
+      "started_s": 1.0004040029998578,
+      "current_a": 0.030412601078263886,
+      "error": null,
+      "latency_s": 0.005480460999933712
+    },
+    {
+      "scheduled_s": 1.2,
+      "started_s": 1.200129195000045,
+      "current_a": 0.005735550149813573,
+      "error": null,
+      "latency_s": 0.0009224159998666437
+    },
+    {
+      "scheduled_s": 1.4,
+      "started_s": 1.4001373209998746,
+      "current_a": 0.011778899169388669,
+      "error": null,
+      "latency_s": 0.000527105999935884
+    },
+    {
+      "scheduled_s": 1.6,
+      "started_s": 1.6001128339999013,
+      "current_a": 0.03318362751999092,
+      "error": null,
+      "latency_s": 0.00043274500012557837
+    },
+    {
+      "scheduled_s": 1.8,
+      "started_s": 1.8001302559996475,
+      "current_a": 0.02128847689723541,
+      "error": null,
+      "latency_s": 0.0006757740002285573
+    }
+  ],
+  "summary": {
+    "attempts": 10,
+    "valid": 10,
+    "success_pct": 100.0,
+    "mean_a": 0.021867377563417688,
+    "median_a": 0.02276556708556017,
+    "stdev_a": 0.01089516803060095,
+    "min_a": 0.005735550149813573,
+    "max_a": 0.03926954335351836,
+    "cv_pct": 49.82384375540149,
+    "max_lateness_ms": 0.40400299985776655,
+    "mean_latency_ms": 1.5539685000021564,
+    "mape_pct": null
+  }
+}
