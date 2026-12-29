@@ -15,7 +15,7 @@ PyYAML is the only runtime dependency. The program starts and stops Greenlee, EN
 
 ## Results
 
-Each run saves the readings, settings and errors in `results/<run_id>/run.json`. Open `report.html` in the same folder to see the chart.
+Each run saves the readings, settings and errors in `results/<run_id>/run.json`. Open `report.html` in the same folder to see the chart. The JSON file is saved first. If the optional chart fails, the program prints a warning and keeps the readings.
 
 Try comparing two of the included samples.
 
@@ -40,7 +40,9 @@ Edit [config.yaml](config/config.yaml) or use `python main.py --config my.yaml`.
 | ENTES | 0.05 T × 1000 | 50 A |
 | CIRCUTOR | 10 × 0.5 V × 0.005 s | 0.025 A |
 
-In reference mode, `mape_pct` shows the mean absolute percentage error against the expected reading. `cv_pct` shows how much the readings vary relative to the mean. In normal mode each emulator generates its own random inputs, so these readings cannot tell us which physical meter is most accurate.
+Reference checks allow a relative tolerance of `1e-9` for rounding. A mismatch sets exit code 1 after all devices finish. The raw value and error stay in the JSON file. The current statistics exclude mismatches, while the mean absolute percentage error (`mape_pct`) includes every numeric reading.
+
+`cv_pct` shows how much the readings vary relative to the mean. In normal mode each emulator generates its own random inputs, so these readings cannot tell us which physical meter is most accurate.
 
 ## Implementation notes
 
