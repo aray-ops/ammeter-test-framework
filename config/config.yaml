@@ -1,0 +1,15 @@
+testing:
+  sampling:
+    measurements_count: 10
+    total_duration_seconds: 2
+    sampling_frequency_hz: 5
+  timeout_seconds: 0.5
+  reference_mode: false
+  fail_every: 0
+ammeters:
+  greenlee: 5000
+  entes: 5001
+  circutor: 5002
+result_management:
+  directory: results
+  visualization: true
