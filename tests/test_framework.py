@@ -2,7 +2,7 @@ import json
 import socket
 from dataclasses import replace
 from io import BytesIO
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import pytest
 import yaml
@@ -207,7 +207,8 @@ def test_empty_output_directory(config):
 def test_timeout_does_not_stop_other_devices(config, capsys):
     with patch(
         "src.testing.test_framework.request_current_from_ammeter",
-        side_effect=[TimeoutError("read timed out")] + [1.0] * 8,
+        wraps=request_current_from_ammeter,
+        side_effect=[TimeoutError("read timed out")] + [DEFAULT] * 8,
     ):
         assert main(["--config", str(config)]) == 1
     output = capsys.readouterr()
