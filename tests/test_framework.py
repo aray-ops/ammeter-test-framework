@@ -137,18 +137,19 @@ def test_statistics():
 
 
 @pytest.mark.parametrize(
-    "count,duration,cost,starts,missed",
+    "count,duration,hz,cost,starts,missed",
     [
-        (None, 1, 0.03, [0, 0.25, 0.5, 0.75], 0),
-        (2, 1, 0.03, [0, 0.25], 0),
-        (5, 0.5, 0.03, [0, 0.25], 0),
-        (3, None, 0.55, [0, 0.55, 1.1], 2),
-        (None, 1, 1.1, [0], 3),
-        (1, 1, 1.1, [0], 0),
-        (None, 0.6, 0.7, [0], 2),
+        (None, 1, 4, 0.03, [0, 0.25, 0.5, 0.75], 0),
+        (2, 1, 4, 0.03, [0, 0.25], 0),
+        (5, 0.5, 4, 0.03, [0, 0.25], 0),
+        (3, None, 4, 0.55, [0, 0.55, 1.1], 2),
+        (None, 1, 4, 1.1, [0], 3),
+        (1, 1, 4, 1.1, [0], 0),
+        (None, 0.6, 4, 0.7, [0], 2),
+        (None, 0.07, 100, 0.08, [0], 6),
     ],
 )
-def test_schedule(count, duration, cost, starts, missed):
+def test_schedule(count, duration, hz, cost, starts, missed):
     now = 0
 
     def advance(delta):
@@ -159,7 +160,7 @@ def test_schedule(count, duration, cost, starts, missed):
         advance(cost)
         return 1.0
 
-    cfg = replace(load_config(), count=count, duration=duration, hz=4)
+    cfg = replace(load_config(), count=count, duration=duration, hz=hz)
     result = sample(read, cfg, clock=lambda: now, sleep=advance)
     assert [r["started_s"] for r in result["samples"]] == pytest.approx(starts)
     assert result["missed_slots"] == missed
@@ -214,16 +215,3 @@ def test_timeout_does_not_stop_other_devices(config, capsys):
     assert "2/3" in output.out
     assert output.out.count("3/3") == 2
     assert len(list(config.parent.glob("*/run.json"))) == 3
-
-
-def test_fractional_deadline():
-    now = 0.0
-
-    def slow_read():
-        nonlocal now
-        now += 0.08
-        return 1.0
-
-    cfg = replace(load_config(), count=None, duration=0.07, hz=100)
-    result = sample(slow_read, cfg, clock=lambda: now)
-    assert result["missed_slots"] == 6
