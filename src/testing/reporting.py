@@ -1,4 +1,6 @@
 import json
+import logging
+from contextlib import suppress
 from html import escape
 from pathlib import Path
 
@@ -69,7 +71,7 @@ def report(run: dict) -> str:
             f'<path d="M90 {height} H870" stroke="#0e806f" stroke-dasharray="5 4"/>'
         )
     for row in rows:
-        v = row["current_a"]
+        v = None if row["error"] else row["current_a"]
         x = 90 + 780 * row["started_s"] / end
         color = "#bc3926" if v is None else "#1653a0"
         title = escape(row["error"] or f"{fmt(v)} A")
@@ -94,8 +96,18 @@ td{{padding:.35rem 1rem;border-bottom:1px solid #dde6ed}}td+td{{text-align:right
 def archive(run: dict, root: Path, visualize: bool) -> None:
     folder = root / run["id"]
     folder.mkdir(parents=True)
-    if visualize:
-        (folder / "report.html").write_text(report(run), encoding="utf-8")
     temp = folder / "run.tmp"
     temp.write_text(json.dumps(run, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     temp.replace(folder / "run.json")
+
+    if visualize:
+        html = folder / "report.tmp"
+        try:
+            html.write_text(report(run), encoding="utf-8")
+            html.replace(folder / "report.html")
+        except Exception as exc:
+            with suppress(OSError):
+                html.unlink(missing_ok=True)
+            logging.getLogger(__name__).warning(
+                "Could not create HTML report in %s: %s", folder, exc
+            )

@@ -38,7 +38,7 @@ class AmmeterTestFramework:
         with meter.running() as port:
             started = datetime.now(UTC)
             read = partial(request_current_from_ammeter, port, command, cfg.timeout)
-            data = sample(read, cfg)
+            data = sample(read, cfg, reference=reference)
 
         run = {
             "id": uuid4().hex,

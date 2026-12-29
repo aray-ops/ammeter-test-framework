@@ -1,5 +1,6 @@
 import time
 from collections.abc import Callable
+from math import isclose
 from statistics import fmean, median, stdev
 
 from src.utils.config import Settings
@@ -9,6 +10,7 @@ def sample(
     read: Callable[[], float],
     cfg: Settings,
     *,
+    reference: float | None = None,
     clock: Callable[[], float] = time.perf_counter,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
@@ -40,7 +42,12 @@ def sample(
         try:
             if cfg.fail_every and (len(rows) + 1) % cfg.fail_every == 0:
                 raise TimeoutError("Simulated timeout")
-            row["current_a"] = read()
+            value = read()
+            row["current_a"] = value
+            if reference is not None and not isclose(value, reference, rel_tol=1e-9):
+                row["error"] = (
+                    f"Reference mismatch: expected {reference} A, got {value} A"
+                )
         except (OSError, ValueError) as exc:
             row["error"] = f"{type(exc).__name__}: {exc}"
         row["latency_s"] = clock() - start - now
@@ -54,12 +61,14 @@ def sample(
 
 
 def summarize(rows: list[dict], reference: float | None) -> dict:
-    values = [r["current_a"] for r in rows if r["current_a"] is not None]
+    readings = [r for r in rows if r["current_a"] is not None]
+    values = [r["current_a"] for r in readings if not r.get("error")]
     mean = fmean(values) if values else None
     sd = stdev(values) if len(values) > 1 else None
     mape = None
-    if reference and values:
-        errors = (abs(value - reference) / abs(reference) for value in values)
+    if reference and readings:
+        # Include mismatches so failed checks do not hide the size of the error.
+        errors = (abs(r["current_a"] - reference) / abs(reference) for r in readings)
         mape = 100 * fmean(errors)
 
     return {
