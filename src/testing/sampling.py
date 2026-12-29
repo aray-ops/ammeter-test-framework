@@ -1,5 +1,6 @@
 import time
 from collections.abc import Callable
+from math import ceil
 from statistics import fmean, median, stdev
 
 from src.utils.config import Settings
@@ -9,8 +10,8 @@ def sample(
     read: Callable[[], float],
     cfg: Settings,
     *,
-    clock=time.perf_counter,
-    sleep=time.sleep,
+    clock: Callable[[], float] = time.perf_counter,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
     """Anchor slots to one monotonic start. Skip expired slots after slow reads."""
     rows = []
@@ -25,6 +26,11 @@ def sample(
             sleep(remaining)
         now = clock() - start
         if cfg.duration is not None and now >= cfg.duration:
+            # The last read or sleep crossed the deadline before the next slot.
+            slot = ceil(cfg.duration * cfg.hz)
+            # A decimal boundary such as 0.07 * 100 can round just above 7.
+            if (slot - 1) / cfg.hz >= cfg.duration:
+                slot -= 1
             break
         slot = max(slot, int(now * cfg.hz))
         row = {

@@ -2,29 +2,53 @@ import json
 from html import escape
 from pathlib import Path
 
+SUMMARY_FIELDS = (
+    "mean_a",
+    "median_a",
+    "stdev_a",
+    "min_a",
+    "max_a",
+    "cv_pct",
+    "success_pct",
+    "mape_pct",
+)
+
 
 def fmt(value: float | None) -> str:
     return "-" if value is None else f"{value:.6g}"
 
 
+def load_run(path: Path) -> dict:
+    """Validate the fields used by the comparison table."""
+    try:
+        run = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("id", "device", "started_utc"):
+            if not isinstance(run[key], str) or not run[key]:
+                raise ValueError(f"Invalid {key}")
+        stats = run["summary"]
+        if type(stats["valid"]) is not int or type(stats["attempts"]) is not int:
+            raise ValueError("Invalid sample counts")
+        if not 0 <= stats["valid"] <= stats["attempts"]:
+            raise ValueError("Inconsistent sample counts")
+        for key in SUMMARY_FIELDS:
+            if stats[key] is not None and type(stats[key]) not in (int, float):
+                raise ValueError(f"Invalid {key}")
+        return run
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid run file {path}: {exc}") from exc
+
+
 def comparison(runs: list[dict]) -> str:
-    fields = [
-        "mean_a",
-        "median_a",
-        "stdev_a",
-        "min_a",
-        "max_a",
-        "cv_pct",
-        "success_pct",
-        "mape_pct",
+    lines = [
+        "device     run      valid/total "
+        + " ".join(f"{f:>11}" for f in SUMMARY_FIELDS)
     ]
-    lines = ["device     valid/total " + " ".join(f"{f:>11}" for f in fields)]
     for run in runs:
         stats = run["summary"]
         ratio = f"{stats['valid']}/{stats['attempts']}"
         lines.append(
-            f"{run['device']:<10} {ratio:<11} "
-            + " ".join(f"{fmt(stats[f]):>11}" for f in fields)
+            f"{run['device']:<10} {run['id'][:8]} {ratio:<11} "
+            + " ".join(f"{fmt(stats[f]):>11}" for f in SUMMARY_FIELDS)
         )
     return "\n".join(lines)
 
@@ -35,7 +59,7 @@ def report(run: dict) -> str:
     low, high = stats["min_a"], stats["max_a"]
     end = max(run["elapsed_s"], 1e-9)
 
-    def y(v):
+    def y(v: float) -> float:
         return 125 if high == low else 220 - 190 * (v - low) / (high - low)
 
     marks = []
