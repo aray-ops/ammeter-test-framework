@@ -1,88 +1,56 @@
-# Ammeter test framework
+# Ammeter tests
 
-`python main.py` starts Greenlee, ENTES and CIRCUTOR in turn. Each emulator runs on a local TCP socket while the client takes ten readings at 5 Hz. A default run takes about six seconds and produces one JSON file and one HTML chart per device.
+This project tests three ammeter emulators over TCP. By default, it takes 10 readings from each device at 5 Hz and prints a summary.
 
-## Run locally
+## Run
 
-Use Python 3.11 or 3.12. From the repository root on macOS or Linux, run
-
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-On Windows PowerShell, use `py -3.12 -m venv .venv` and `.\.venv\Scripts\Activate.ps1`.
+Use Python 3.11 or 3.12. From the project folder, run these commands in a virtual environment.
 
 ```sh
 python -m pip install -r requirements.txt
 python main.py
 ```
 
-PyYAML is the only runtime dependency. To test one device, use `python main.py --device entes`. If a port is busy, set it to `0` in [config.yaml](config/config.yaml) to let the OS choose an available port.
+PyYAML is the only runtime dependency. The program starts and stops Greenlee, ENTES and CIRCUTOR one at a time. To run just one, use `python main.py --device greenlee`.
 
-The same runner can be called from Python.
+## Results
 
-```python
-from src.testing.test_framework import AmmeterTestFramework
+Each run saves the readings, settings and errors in `results/<run_id>/run.json`. Open `report.html` in the same folder to see the chart.
 
-run = AmmeterTestFramework().run_test("entes")
-print(run["summary"]["mean_a"])
-```
-
-## Read and compare results
-
-Open `results/<run_id>/report.html` locally. Hover over a point to see its current or error. The adjacent `run.json` contains the full UUID, start time in UTC, settings, raw samples and summary.
-
-Try comparing the [included runs](samples/) without starting any emulators.
+Try comparing two of the included samples.
 
 ```sh
-python main.py --compare samples/greenlee/run.json samples/entes/run.json samples/circutor/run.json
+python main.py --compare samples/greenlee/run.json samples/entes/run.json
 ```
 
-Each row shows the first eight characters of the run ID. For example, the Greenlee sample `b09467b8` has a mean of 0.347 A and a median of 0.130 A. Its largest reading, 1.315 A, pulls the mean up. This is why the report includes both statistics.
+The summary shows the mean, median, sample standard deviation, minimum and maximum in amperes. Failed reads count toward the attempt total. Only valid readings contribute to the current statistics. A dash means the value is unavailable.
 
-Failed reads stay in the timeline. Only valid readings contribute to the mean, median, sample standard deviation, minimum and maximum. A dash in the table corresponds to a missing value in JSON. Standard deviation requires at least two readings.
+## Settings
 
-## Sampling and error handling
+Edit [config.yaml](config/config.yaml) or use `python main.py --config my.yaml`.
 
-Copy [config/config.yaml](config/config.yaml) and pass the copy with `python main.py --config my.yaml`.
+- Set the number of attempts, duration and frequency under `testing.sampling`. The first reading starts immediately. Sampling stops at the first limit reached. Set either the count or the duration to `null` to use the other limit alone.
+- Set a device port to `0` if its default port is busy.
+- Set `fail_every` to `3` to simulate a timeout on every third attempt. With 10 attempts, expect 7 valid readings per device and exit code 1.
+- Set `reference_mode` to `true` to check the calculations with fixed inputs.
 
-| Setting | Behavior |
-| --- | --- |
-| `measurements_count` | Maximum number of attempts, including failures. Use `null` to run by duration alone. |
-| `total_duration_seconds` | Deadline for starting a read. Use `null` to run by count alone. |
-| `sampling_frequency_hz` | Target reads per second for each device. |
-| `timeout_seconds` | Timeout per socket operation. A read in progress can finish after the sampling deadline. |
-| `fail_every` | Replace every Nth request with a simulated timeout. Zero disables it. |
-| `reference_mode` | Use the fixed inputs below instead of random draws. |
-| `result_management` | Set the output directory and toggle HTML generation with `visualization`. |
-
-At least one limit must be set. If both are set, the first limit reached stops sampling. The default schedule starts at 0 s and ends at 1.8 s. Each target is measured from the same monotonic start, so a slow read does not shift every later target.
-
-For example, at 4 Hz a read that takes 550 ms skips the 250 ms slot. The next read uses the 500 ms slot and starts 50 ms late. Check `missed_slots` alongside `max_lateness_ms` and `mean_latency_ms`. The success percentage only counts attempted reads. Missed slots produce a warning. A device that fails to bind, returns no samples or has a failed read causes exit code 1 after the remaining devices finish.
-
-For a quick recovery test, set `fail_every` to 3 and keep the ten default attempts. Expect seven valid readings per device and errors on attempts 3, 6 and 9. Samples stay in memory until each device finishes, so choose limits appropriate for the available memory.
-
-## What the accuracy check measures
-
-The emulators draw different inputs on every request. In random mode, the spread of readings reflects the changing signal. To check the formulas and TCP path against known values, set `reference_mode` to `true`.
-
-| Device | Fixed inputs | Expected output |
+| Device | Fixed inputs | Expected reading |
 | --- | --- | --- |
-| Greenlee | 5 V / 10 ohms | 0.5 A |
+| Greenlee | 5 V / 10 Ω | 0.5 A |
 | ENTES | 0.05 T × 1000 | 50 A |
-| CIRCUTOR | 10 × 0.5 V × 0.005 s using the supplied model | 0.025 A |
+| CIRCUTOR | 10 × 0.5 V × 0.005 s | 0.025 A |
 
-Mean absolute percentage error (`mape_pct`) measures deviation from each expected output. The coefficient of variation (`cv_pct`) is the sample standard deviation divided by the absolute mean, expressed as a percentage. With fixed inputs all three models should return the expected values within floating-point tolerance. Ranking physical instruments would require repeated readings of the same calibrated source.
+In reference mode, `mape_pct` shows the mean absolute percentage error against the expected reading. `cv_pct` shows how much the readings vary relative to the mean. In normal mode each emulator generates its own random inputs, so these readings cannot tell us which physical meter is most accurate.
 
-## Changes to the starter code
+## Implementation notes
 
-- The launcher used ports 5001 through 5003 and had its requests commented out. The YAML file now uses the documented ports 5000 through 5002. The client gets each command from the emulator, including the required CIRCUTOR suffix `-current`.
-- The server binds before the worker thread starts. Shutdown closes the socket and joins the thread, replacing the original five-second startup delay.
-- The client used to print the first TCP buffer. It now returns a finite float. The client closes the write side after sending one command, and the server closes the connection after replying. This lets both sides detect the end of a message even if TCP splits it across packets.
-- The runner passes a read function to the sampler. This keeps timing tests independent of sockets and lets them advance a simulated clock without waiting in real time.
+The starter script used ports 5001 to 5003 instead of the documented 5000 to 5002 and had its requests commented out. The runner now uses the configured ports and each emulator's command, including `-current` for CIRCUTOR.
 
-## Development
+The server opens its socket before the first request. The client sends one command, closes the write side and reads the full reply as a number. This avoids a fixed startup delay and handles replies split across TCP packets.
+
+The sampler schedules reads from a single start time using a monotonic clock. If a read takes too long, the sampler records missed slots and continues with the current one. Check `missed_slots` separately from the success rate, which only covers attempted reads.
+
+## Tests
 
 ```sh
 python -m pip install -r requirements-dev.txt
@@ -91,4 +59,4 @@ python -m ruff check .
 python -m ruff format --check .
 ```
 
-[GitHub Actions](.github/workflows/tests.yml) runs pytest on Ubuntu with Python 3.11 and 3.12, and on Windows and macOS Intel with Python 3.12. Ruff runs once on Ubuntu with Python 3.12. Select `macos-latest` in a manual workflow run to use Apple Silicon.
+[GitHub Actions](.github/workflows/tests.yml) runs the tests on Linux, Windows and macOS.
