@@ -1,5 +1,6 @@
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,8 +23,9 @@ METERS = {
 class AmmeterTestFramework:
     def __init__(self, config_path: Path | str = DEFAULT_CONFIG):
         self.config = load_config(config_path)
-        if unknown := self.config.ports.keys() - METERS.keys():
-            raise ValueError(f"Unknown devices: {unknown}")
+        for name in self.config.ports:
+            if name not in METERS:
+                raise ValueError(f"Unknown device: {name}")
 
     def run_test(self, ammeter_type: str) -> dict:
         cfg = self.config
@@ -32,20 +34,18 @@ class AmmeterTestFramework:
         model, expected = METERS[ammeter_type]
         meter = model(cfg.ports[ammeter_type], cfg.reference)
         reference = expected if cfg.reference else None
+        command = meter.get_current_command
         with meter.running() as port:
             started = datetime.now(UTC)
-            data = sample(
-                lambda: request_current_from_ammeter(
-                    port, meter.get_current_command, cfg.timeout
-                ),
-                cfg,
-            )
+            read = partial(request_current_from_ammeter, port, command, cfg.timeout)
+            data = sample(read, cfg)
+
         run = {
             "id": uuid4().hex,
             "device": ammeter_type,
             "started_utc": started.isoformat(),
             "port": port,
-            "command": meter.get_current_command.decode(),
+            "command": command.decode("ascii"),
             "reference_a": reference,
             "settings": {k: v for k, v in asdict(cfg).items() if k != "directory"},
             **data,

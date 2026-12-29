@@ -1,6 +1,5 @@
 import time
 from collections.abc import Callable
-from math import ceil
 from statistics import fmean, median, stdev
 
 from src.utils.config import Settings
@@ -13,7 +12,7 @@ def sample(
     clock: Callable[[], float] = time.perf_counter,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
-    """Anchor slots to one monotonic start. Skip expired slots after slow reads."""
+    """Schedule reads from the start time so slow reads do not shift later ones."""
     rows = []
     slot = 0
     start = clock()
@@ -26,11 +25,10 @@ def sample(
             sleep(remaining)
         now = clock() - start
         if cfg.duration is not None and now >= cfg.duration:
-            # The last read or sleep crossed the deadline before the next slot.
-            slot = ceil(cfg.duration * cfg.hz)
-            # A decimal boundary such as 0.07 * 100 can round just above 7.
-            if (slot - 1) / cfg.hz >= cfg.duration:
-                slot -= 1
+            # Count scheduled starts strictly before the deadline.
+            slot = int(cfg.duration * cfg.hz)
+            if slot / cfg.hz < cfg.duration:
+                slot += 1
             break
         slot = max(slot, int(now * cfg.hz))
         row = {
@@ -59,6 +57,11 @@ def summarize(rows: list[dict], reference: float | None) -> dict:
     values = [r["current_a"] for r in rows if r["current_a"] is not None]
     mean = fmean(values) if values else None
     sd = stdev(values) if len(values) > 1 else None
+    mape = None
+    if reference and values:
+        errors = (abs(value - reference) / abs(reference) for value in values)
+        mape = 100 * fmean(errors)
+
     return {
         "attempts": len(rows),
         "valid": len(values),
@@ -73,7 +76,5 @@ def summarize(rows: list[dict], reference: float | None) -> dict:
             (1000 * (r["started_s"] - r["scheduled_s"]) for r in rows), default=None
         ),
         "mean_latency_ms": 1000 * fmean(r["latency_s"] for r in rows) if rows else None,
-        "mape_pct": 100 * fmean(abs(v - reference) / abs(reference) for v in values)
-        if reference and values
-        else None,
+        "mape_pct": mape,
     }
