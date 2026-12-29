@@ -1,0 +1,177 @@
+import json
+import socket
+from dataclasses import replace
+from unittest.mock import patch
+
+import pytest
+import yaml
+
+from Ammeters.client import request_current_from_ammeter
+from src.testing.reporting import comparison
+from src.testing.sampling import sample, summarize
+from src.testing.test_framework import METERS, AmmeterTestFramework
+from src.utils.config import DEFAULT_CONFIG, load_config
+
+
+@pytest.fixture
+def config(tmp_path):
+    doc = yaml.safe_load(DEFAULT_CONFIG.read_text(encoding="utf-8"))
+    doc["ammeters"] = dict.fromkeys(METERS, 0)
+    doc["testing"]["reference_mode"] = True
+    doc["testing"]["sampling"].update(
+        measurements_count=3, sampling_frequency_hz=100, total_duration_seconds=None
+    )
+    doc["result_management"]["directory"] = str(tmp_path)
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "device,expected,command",
+    [
+        ("greenlee", 0.5, "MEASURE_GREENLEE -get_measurement"),
+        ("entes", 50, "MEASURE_ENTES -get_data"),
+        ("circutor", 0.025, "MEASURE_CIRCUTOR -get_measurement -current"),
+    ],
+)
+def test_reference_over_tcp(config, device, expected, command):
+    run = AmmeterTestFramework(config).run_test(device)
+    assert run["command"] == command
+    assert [r["current_a"] for r in run["samples"]] == pytest.approx([expected] * 3)
+    assert run["summary"]["mape_pct"] == pytest.approx(0)
+    folder = config.parent / run["id"]
+    assert json.loads((folder / "run.json").read_text()) == run
+    assert "<svg" in (folder / "report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "name,lo,hi", [("greenlee", 0.01, 100), ("entes", 5, 200), ("circutor", 0.001, 0.1)]
+)
+def test_protocol_recovers(name, lo, hi):
+    meter = METERS[name][0](0)
+    with meter.running() as port:
+        for bad in (b"bad", meter.get_current_command + b"x"):
+            with pytest.raises(ValueError):
+                request_current_from_ammeter(port, bad)
+        assert lo <= request_current_from_ammeter(port, meter.get_current_command) <= hi
+
+
+@pytest.mark.parametrize("raw", [b"", b"nan", b"inf", b"broken", b"1" * 65])
+def test_invalid_payload(raw):
+    with patch("socket.create_connection") as connect:
+        peer = connect.return_value.__enter__.return_value
+        peer.makefile.return_value.__enter__.return_value.read.return_value = raw
+        with pytest.raises(ValueError):
+            request_current_from_ammeter(1, b"read")
+
+
+def test_port_conflict(config):
+    framework = AmmeterTestFramework(config)
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        framework.config = replace(
+            framework.config, ports={"entes": busy.getsockname()[1]}
+        )
+        with pytest.raises(OSError):
+            framework.run_test("entes")
+
+
+def test_failure_history(config):
+    framework = AmmeterTestFramework(config)
+    framework.config = replace(framework.config, fail_every=2)
+    partial = framework.run_test("entes")
+    assert partial["summary"]["valid"] == 2
+    assert partial["summary"]["mean_a"] == 50
+    assert "TimeoutError" in partial["samples"][1]["error"]
+    framework.config = replace(framework.config, fail_every=1)
+    failed = framework.run_test("entes")
+    assert failed["summary"]["mean_a"] is None
+    assert failed["id"] != partial["id"]
+    assert "0/3" in comparison([partial, failed])
+
+
+@pytest.mark.parametrize(
+    "count,duration,hz",
+    [
+        (None, None, 1),
+        (0, 1, 2),
+        (True, 1, 2),
+        (1, -1, 2),
+        (2, None, 0),
+        (2, None, float("nan")),
+    ],
+)
+def test_invalid_settings(config, count, duration, hz):
+    doc = yaml.safe_load(config.read_text())
+    doc["testing"]["sampling"].update(
+        measurements_count=count,
+        total_duration_seconds=duration,
+        sampling_frequency_hz=hz,
+    )
+    config.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ValueError):
+        load_config(config)
+
+
+def test_statistics():
+    def row(v):
+        return {
+            "current_a": v,
+            "latency_s": 0.001,
+            "scheduled_s": 0,
+            "started_s": 0.002,
+        }
+
+    result = summarize([row(v) for v in (1, 3, 2, None)], 2)
+    assert result["mean_a"] == result["median_a"] == 2
+    assert result["min_a"] == 1 and result["max_a"] == 3
+    assert result["stdev_a"] == 1 and result["cv_pct"] == 50
+    assert result["mape_pct"] == pytest.approx(100 / 3)
+    assert result["success_pct"] == 75
+    assert summarize([row(1)], None)["stdev_a"] is None
+    assert summarize([], None)["mean_a"] is None
+
+
+@pytest.mark.parametrize(
+    "count,duration,cost,starts,missed",
+    [
+        (None, 1, 0.03, [0, 0.25, 0.5, 0.75], 0),
+        (2, 1, 0.03, [0, 0.25], 0),
+        (5, 0.5, 0.03, [0, 0.25], 0),
+        (3, None, 0.55, [0, 0.55, 1.1], 2),
+    ],
+)
+def test_schedule(count, duration, cost, starts, missed):
+    now = 0
+
+    def advance(delta):
+        nonlocal now
+        now += delta
+
+    def read():
+        advance(cost)
+        return 1.0
+
+    cfg = replace(load_config(), count=count, duration=duration, hz=4)
+    result = sample(read, cfg, clock=lambda: now, sleep=advance)
+    assert [r["started_s"] for r in result["samples"]] == pytest.approx(starts)
+    assert result["missed_slots"] == missed
+
+
+def test_cli_exit_status(config, monkeypatch, capsys):
+    from main import main
+
+    doc = yaml.safe_load(config.read_text())
+    doc["testing"]["fail_every"] = 2
+    config.write_text(yaml.safe_dump(doc))
+    monkeypatch.setattr(
+        "sys.argv", ["main.py", "--config", str(config), "--device", "greenlee"]
+    )
+    assert main() == 1
+    assert "Simulated timeout" in capsys.readouterr().err
+    path = next(config.parent.glob("*/run.json"))
+    monkeypatch.setattr("sys.argv", ["main.py", "--compare", str(path)])
+    assert main() == 0
+    assert "2/3" in capsys.readouterr().out
