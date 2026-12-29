@@ -1,12 +1,14 @@
 import json
 import socket
 from dataclasses import replace
+from io import BytesIO
 from unittest.mock import patch
 
 import pytest
 import yaml
 
 from Ammeters.client import request_current_from_ammeter
+from main import main
 from src.testing.reporting import comparison
 from src.testing.sampling import sample, summarize
 from src.testing.test_framework import METERS, AmmeterTestFramework
@@ -52,7 +54,7 @@ def test_protocol_recovers(name, lo, hi):
     meter = METERS[name][0](0)
     with meter.running() as port:
         for bad in (b"bad", meter.get_current_command + b"x"):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="rejected the command"):
                 request_current_from_ammeter(port, bad)
         assert lo <= request_current_from_ammeter(port, meter.get_current_command) <= hi
 
@@ -61,7 +63,7 @@ def test_protocol_recovers(name, lo, hi):
 def test_invalid_payload(raw):
     with patch("socket.create_connection") as connect:
         peer = connect.return_value.__enter__.return_value
-        peer.makefile.return_value.__enter__.return_value.read.return_value = raw
+        peer.makefile.return_value = BytesIO(raw)
         with pytest.raises(ValueError):
             request_current_from_ammeter(1, b"read")
 
@@ -141,6 +143,9 @@ def test_statistics():
         (2, 1, 0.03, [0, 0.25], 0),
         (5, 0.5, 0.03, [0, 0.25], 0),
         (3, None, 0.55, [0, 0.55, 1.1], 2),
+        (None, 1, 1.1, [0], 3),
+        (1, 1, 1.1, [0], 0),
+        (None, 0.6, 0.7, [0], 2),
     ],
 )
 def test_schedule(count, duration, cost, starts, missed):
@@ -160,18 +165,65 @@ def test_schedule(count, duration, cost, starts, missed):
     assert result["missed_slots"] == missed
 
 
-def test_cli_exit_status(config, monkeypatch, capsys):
-    from main import main
-
+def test_cli_exit_status(config, capsys):
     doc = yaml.safe_load(config.read_text())
     doc["testing"]["fail_every"] = 2
     config.write_text(yaml.safe_dump(doc))
-    monkeypatch.setattr(
-        "sys.argv", ["main.py", "--config", str(config), "--device", "greenlee"]
-    )
-    assert main() == 1
+    assert main(["--config", str(config), "--device", "greenlee"]) == 1
     assert "Simulated timeout" in capsys.readouterr().err
     path = next(config.parent.glob("*/run.json"))
-    monkeypatch.setattr("sys.argv", ["main.py", "--compare", str(path)])
-    assert main() == 0
+    assert main(["--compare", str(path)]) == 0
     assert "2/3" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["{", "{}", '{"id":"abc","device":"entes","started_utc":"now","summary":{}}'],
+)
+def test_invalid_archive(tmp_path, capsys, content):
+    path = tmp_path / "broken.json"
+    path.write_text(content)
+    assert main(["--compare", str(path)]) == 1
+    assert path.name in capsys.readouterr().err
+
+
+def test_same_device_comparison(config):
+    framework = AmmeterTestFramework(config)
+    runs = [framework.run_test("entes") for _ in range(2)]
+    table = comparison(runs)
+    for run in runs:
+        assert run["id"][:8] in table
+
+
+def test_empty_output_directory(config):
+    doc = yaml.safe_load(config.read_text())
+    doc["result_management"]["directory"] = " "
+    config.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ValueError, match="directory"):
+        load_config(config)
+
+
+def test_timeout_does_not_stop_other_devices(config, capsys):
+    with patch(
+        "src.testing.test_framework.request_current_from_ammeter",
+        side_effect=[TimeoutError("read timed out")] + [1.0] * 8,
+    ):
+        assert main(["--config", str(config)]) == 1
+    output = capsys.readouterr()
+    assert "read timed out" in output.err
+    assert "2/3" in output.out
+    assert output.out.count("3/3") == 2
+    assert len(list(config.parent.glob("*/run.json"))) == 3
+
+
+def test_fractional_deadline():
+    now = 0.0
+
+    def slow_read():
+        nonlocal now
+        now += 0.08
+        return 1.0
+
+    cfg = replace(load_config(), count=None, duration=0.07, hz=100)
+    result = sample(slow_read, cfg, clock=lambda: now)
+    assert result["missed_slots"] == 6
