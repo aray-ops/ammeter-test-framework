@@ -13,18 +13,26 @@ from main import main
 from src.testing.reporting import comparison
 from src.testing.sampling import sample, summarize
 from src.testing.test_framework import METERS, AmmeterTestFramework
-from src.utils.config import DEFAULT_CONFIG, load_config
+from src.utils.config import load_config
 
 
 @pytest.fixture
-def config(tmp_path):
-    doc = yaml.safe_load(DEFAULT_CONFIG.read_text(encoding="utf-8"))
-    doc["ammeters"] = dict.fromkeys(METERS, 0)
-    doc["testing"]["reference_mode"] = True
-    doc["testing"]["sampling"].update(
-        measurements_count=3, sampling_frequency_hz=100, total_duration_seconds=None
-    )
-    doc["result_management"]["directory"] = str(tmp_path)
+def config(tmp_path: Path) -> Path:
+    """Give each test its own settings, independent of the user's config.yaml."""
+    doc = {
+        "testing": {
+            "sampling": {
+                "measurements_count": 3,
+                "sampling_frequency_hz": 100,
+                "total_duration_seconds": None,
+            },
+            "reference_mode": True,
+            "timeout_seconds": 0.5,
+            "fail_every": 0,
+        },
+        "ammeters": dict.fromkeys(METERS, 0),
+        "result_management": {"directory": str(tmp_path), "visualization": True},
+    }
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     return path
@@ -150,7 +158,7 @@ def test_statistics():
         (None, 0.07, 100, 0.08, [0], 6),
     ],
 )
-def test_schedule(count, duration, hz, cost, starts, missed):
+def test_schedule(config, count, duration, hz, cost, starts, missed):
     now = 0
 
     def advance(delta):
@@ -161,19 +169,22 @@ def test_schedule(count, duration, hz, cost, starts, missed):
         advance(cost)
         return 1.0
 
-    cfg = replace(load_config(), count=count, duration=duration, hz=hz)
+    cfg = replace(load_config(config), count=count, duration=duration, hz=hz)
     result = sample(read, cfg, clock=lambda: now, sleep=advance)
     assert [r["started_s"] for r in result["samples"]] == pytest.approx(starts)
     assert result["missed_slots"] == missed
 
 
-def test_cli_exit_status(config, capsys):
+@pytest.mark.parametrize("visualize", [True, False])
+def test_cli_exit_status(config, capsys, visualize):
     doc = yaml.safe_load(config.read_text())
     doc["testing"]["fail_every"] = 2
+    doc["result_management"]["visualization"] = visualize
     config.write_text(yaml.safe_dump(doc))
     assert main(["--config", str(config), "--device", "greenlee"]) == 1
     assert "Simulated timeout" in capsys.readouterr().err
     path = next(config.parent.glob("*/run.json"))
+    assert path.with_name("report.html").exists() == visualize
     assert main(["--compare", str(path)]) == 0
     assert "2/3" in capsys.readouterr().out
 
