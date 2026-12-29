@@ -30,10 +30,10 @@ class AmmeterEmulatorBase(ABC):
         class Handler(socketserver.StreamRequestHandler):
             timeout = 1.0
 
-            def handle(self):
+            def handle(self) -> None:
                 try:
                     command = meter.get_current_command
-                    if self.rfile.read(65) != command:
+                    if self.rfile.read(len(command) + 1) != command:
                         self.wfile.write(b"ERR command")
                         return
                     self.wfile.write(str(meter.measure_current()).encode("ascii"))
@@ -41,7 +41,9 @@ class AmmeterEmulatorBase(ABC):
                     logging.getLogger(__name__).debug("Disconnected peer: %s", exc)
 
         with socketserver.TCPServer(("127.0.0.1", self.port), Handler) as server:
-            worker = threading.Thread(target=server.serve_forever, args=(0.02,))
+            worker = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.02}
+            )
             worker.start()
             try:
                 yield server.server_address[1]
