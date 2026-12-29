@@ -1,39 +1,26 @@
-# Ammeter QA
+# Ammeter test framework
 
-Run three current emulators over loopback TCP, inspect sampling quality and compare stored runs. Each device runs in its own thread during its test. The default command tests the devices sequentially, ten requests per device at 5 Hz.
+`python main.py` starts Greenlee, ENTES and CIRCUTOR in turn. Each emulator runs on a local TCP socket while the client takes ten readings at 5 Hz. A default run takes about six seconds and produces one JSON file and one HTML chart per device.
 
-## Quick start
+## Run locally
 
-Use Python 3.11 or 3.12. From the repository root, create and activate a virtual environment.
+Use Python 3.11 or 3.12. From the repository root on macOS or Linux, run
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-On Windows PowerShell, use `py -3.12 -m venv .venv` followed by `.\.venv\Scripts\Activate.ps1`.
+On Windows PowerShell, use `py -3.12 -m venv .venv` and `.\.venv\Scripts\Activate.ps1`.
 
 ```sh
 python -m pip install -r requirements.txt
 python main.py
-python main.py --device greenlee
-python main.py --compare samples/greenlee/run.json samples/entes/run.json samples/circutor/run.json
 ```
 
-PyYAML is the sole runtime dependency. For development, install pytest and Ruff as well.
+PyYAML is the only runtime dependency. To test one device, use `python main.py --device entes`. If a port is busy, set it to `0` in [config.yaml](config/config.yaml) to let the OS choose an available port.
 
-```sh
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-python -m ruff check .
-python -m ruff format --check .
-```
-
-The GitHub Actions workflow runs these checks on Linux, macOS and Windows. Integration tests use OS-assigned ports. Timing tests use a simulated monotonic clock.
-
-## Running experiments
-
-Edit [config/config.yaml](config/config.yaml) or pass a copy with `python main.py --config my.yaml`. To run one device from Python, use the same API as the CLI.
+The same runner can be called from Python.
 
 ```python
 from src.testing.test_framework import AmmeterTestFramework
@@ -42,43 +29,66 @@ run = AmmeterTestFramework().run_test("entes")
 print(run["summary"]["mean_a"])
 ```
 
-| Setting | Meaning |
+## Read and compare results
+
+Open `results/<run_id>/report.html` locally. Hover over a point to see its current or error. The adjacent `run.json` contains the full UUID, start time in UTC, settings, raw samples and summary.
+
+Try comparing the [included runs](samples/) without starting any emulators.
+
+```sh
+python main.py --compare samples/greenlee/run.json samples/entes/run.json samples/circutor/run.json
+```
+
+Each row shows the first eight characters of the run ID. For example, the Greenlee sample `b09467b8` has a mean of 0.347 A and a median of 0.130 A. Its largest reading, 1.315 A, pulls the mean up. This is why the report includes both statistics.
+
+Failed reads stay in the timeline. Only valid readings contribute to the mean, median, sample standard deviation, minimum and maximum. A dash in the table corresponds to a missing value in JSON. Standard deviation requires at least two readings.
+
+## Sampling and error handling
+
+Copy [config/config.yaml](config/config.yaml) and pass the copy with `python main.py --config my.yaml`.
+
+| Setting | Behavior |
 | --- | --- |
-| measurements_count | Maximum attempted reads, including failures. Set to null for a duration-only run. |
-| total_duration_seconds | Exclusive deadline for starting reads. Set to null for a count-only run. |
-| sampling_frequency_hz | Positive target rate per device. The first request is due immediately. |
-| timeout_seconds | Socket operation timeout. An in-flight read may finish after the deadline. |
-| reference_mode | Use fixed inputs for a repeatable formula check. |
-| fail_every | Simulate a timeout before every Nth request. Zero disables injection. |
-| ammeters | Device names and local ports. Set a port to 0 to select a free port automatically. |
-| result_management | Output directory relative to the working directory and a switch for offline HTML reports. |
+| `measurements_count` | Maximum number of attempts, including failures. Use `null` to run by duration alone. |
+| `total_duration_seconds` | Deadline for starting a read. Use `null` to run by count alone. |
+| `sampling_frequency_hz` | Target reads per second for each device. |
+| `timeout_seconds` | Timeout per socket operation. A read in progress can finish after the sampling deadline. |
+| `fail_every` | Replace every Nth request with a simulated timeout. Zero disables it. |
+| `reference_mode` | Use the fixed inputs below instead of random draws. |
+| `result_management` | Set the output directory and toggle HTML generation with `visualization`. |
 
-At least one limit is required. With both limits the first reached wins. At 5 Hz the default ten targets span 0 to 1.8 seconds. Each target is calculated from the original monotonic start to avoid accumulating read latency. A late wake-up uses the current slot and skips older ones. This is best-effort scheduling on a general-purpose OS. Inspect missed slots, maximum lateness and latency alongside the valid count. Runs are held in memory until completion and intended for bounded experiments.
+At least one limit must be set. If both are set, the first limit reached stops sampling. The default schedule starts at 0 s and ends at 1.8 s. Each target is measured from the same monotonic start, so a slow read does not shift every later target.
 
-## Results and interpretation
+For example, at 4 Hz a read that takes 550 ms skips the 250 ms slot. The next read uses the 500 ms slot and starts 50 ms late. Check `missed_slots` alongside `max_lateness_ms` and `mean_latency_ms`. The success percentage only counts attempted reads. Missed slots produce a warning. A device that fails to bind, returns no samples or has a failed read causes exit code 1 after the remaining devices finish.
 
-Each completed device run prints its JSON path. Open the adjacent `report.html` locally to inspect the time series and hover over individual points. Each UUID folder stores a UTC timestamp, parameters, protocol metadata, raw attempts, errors and aggregate metrics. The JSON file is published by renaming a temporary file. Compare any saved JSON paths with `--compare`. The [sample runs](samples/) were captured with random inputs.
+For a quick recovery test, set `fail_every` to 3 and keep the ten default attempts. Expect seven valid readings per device and errors on attempts 3, 6 and 9. Samples stay in memory until each device finishes, so choose limits appropriate for the available memory.
 
-Failed reads remain in the timeline and are excluded from current statistics. A missing metric appears as a dash in the CLI and null in JSON. Standard deviation uses the sample convention (n − 1). CV is 100 times standard deviation divided by the absolute mean. A single reading cannot establish precision. Empty runs, read failures and bind errors give a nonzero exit status. A failed device does not prevent the next one from running.
+## What the accuracy check measures
 
-### Checking accuracy
+The emulators draw different inputs on every request. In random mode, the spread of readings reflects the changing signal. To check the formulas and TCP path against known values, set `reference_mode` to `true`.
 
-Random mode varies the underlying signal independently for every read. Its CV describes observed variability, including the signal itself. The three ranges even differ in scale. Ranking sensor accuracy from these values would be misleading.
-
-Set `reference_mode: true` to check the full calculation and transport path against these independent expected outputs.
-
-| Device | Fixed inputs | Expected current |
+| Device | Fixed inputs | Expected output |
 | --- | --- | --- |
 | Greenlee | 5 V / 10 ohms | 0.5 A |
 | ENTES | 0.05 T × 1000 | 50 A |
-| CIRCUTOR | 10 × 0.5 V × 0.005 s, using the supplied integration model | 0.025 A |
+| CIRCUTOR | 10 × 0.5 V × 0.005 s using the supplied model | 0.025 A |
 
-For equivalent trials compare valid fractions first, then mean absolute percentage error (MAPE) and CV. Lower MAPE indicates closer agreement with the expected value. Lower CV indicates higher repeatability under fixed inputs. The deterministic reference models should tie within floating-point tolerance. A physical accuracy ranking would require repeated observations of a shared calibrated source. For a recovery check set `fail_every: 3` with ten attempts. Expect seven valid readings, three errors and exit code 1.
+Mean absolute percentage error (`mape_pct`) measures deviation from each expected output. The coefficient of variation (`cv_pct`) is the sample standard deviation divided by the absolute mean, expressed as a percentage. With fixed inputs all three models should return the expected values within floating-point tolerance. Ranking physical instruments would require repeated readings of the same calibrated source.
 
-## Implementation notes
+## Changes to the starter code
 
-- The original launcher used ports 5001 to 5003 and disabled its requests. The configuration now defaults to the documented 5000 to 5002. Each emulator owns its full command, including the missing CIRCUTOR suffix `-current`.
-- The original client printed a single receive buffer. The client now returns a finite float. Each request uses one connection, with a write half-close to frame the command and a bounded read to EOF for the reply. Both endpoints were updated together. External clients must half-close after sending.
-- The base class binds synchronously before starting the worker. Context-managed shutdown replaces the startup delay and daemon lifetime. The three supplied formulas remain intact. Fixed inputs replace random draws only in reference mode.
-- The incomplete framework stub and example were replaced by a single entry point and a reusable runner. Sampling accepts a callable, keeping scheduling independent of TCP. Register a new emulator with its reference value in `METERS` and add its port to YAML.
-- Standard-library statistics, JSON and inline SVG keep the installation small. Generated runs, editor files and bytecode stay out of version control.
+- The launcher used ports 5001 through 5003 and had its requests commented out. The YAML file now uses the documented ports 5000 through 5002. The client gets each command from the emulator, including the required CIRCUTOR suffix `-current`.
+- The server binds before the worker thread starts. Shutdown closes the socket and joins the thread, replacing the original five-second startup delay.
+- The client used to print the first TCP buffer. It now returns a finite float. The client closes the write side after sending one command, and the server closes the connection after replying. This lets both sides detect the end of a message even if TCP splits it across packets.
+- The runner passes a read function to the sampler. This keeps timing tests independent of sockets and lets them advance a simulated clock without waiting in real time.
+
+## Development
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+python -m ruff check .
+python -m ruff format --check .
+```
+
+[GitHub Actions](.github/workflows/tests.yml) runs pytest on Ubuntu with Python 3.11 and 3.12, and on Windows and macOS Intel with Python 3.12. Ruff runs once on Ubuntu with Python 3.12. Select `macos-latest` in a manual workflow run to use Apple Silicon.
